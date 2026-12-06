@@ -30,6 +30,36 @@ jobs:
           ./scripts/feeds update printing
           ./scripts/feeds install -a -p printing
 
+      - name: Patch poppler for OpenWrt 21.02 (cmake 3.19 + headers)
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          import re
+          p = 'feeds/printing/poppler/Makefile'
+          s = open(p).read()
+          s = re.sub(r'^PKG_VERSION:=.*$', 'PKG_VERSION:=22.02.0', s, flags=re.M)
+          s = re.sub(r'^PKG_MD5SUM:=.*\n', '', s, flags=re.M)
+          s = s.replace('# $(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler $(1)/usr/include/',
+                        '$(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler $(1)/usr/include/')
+          s = s.replace('# $(CP) -r $(PKG_BUILD_DIR)/cpp/poppler-version.h $(1)/usr/include/cpp',
+                        '$(CP) -r $(PKG_BUILD_DIR)/cpp/poppler-version.h $(1)/usr/include/cpp')
+          open(p, 'w').write(s)
+          print('=== patched poppler Makefile ===')
+          print(s)
+          import sys
+          errs = []
+          if 'PKG_VERSION:=22.02.0' not in s:
+              errs.append('PKG_VERSION patch NOT applied')
+          if re.search(r'^PKG_MD5SUM:=', s, flags=re.M):
+              errs.append('PKG_MD5SUM still present')
+          if '# $(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler' in s:
+              errs.append('poppler headers still commented out')
+          if errs:
+              print('!!! PATCH VERIFY FAILED: ' + '; '.join(errs))
+              sys.exit(1)
+          print('PATCH VERIFY OK')
+          PYEOF
+
       - name: Configure target and packages
         working-directory: openwrt
         run: |
