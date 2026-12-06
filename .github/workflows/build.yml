@@ -49,17 +49,38 @@ jobs:
       - name: Build toolchain and packages
         working-directory: openwrt
         run: |
-          make -j$(nproc) toolchain/compile 2>&1 | tail -40
+          make -j$(nproc) toolchain/compile > /tmp/toolchain.log 2>&1 || { tail -100 /tmp/toolchain.log; exit 1; }
           echo "=== toolchain done ==="
-          make -j$(nproc) package/openprinting-cups-filters/compile 2>&1 | tail -80
+          make -j$(nproc) package/poppler/compile > /tmp/poppler.log 2>&1 || {
+            echo "=== POPPLER FAILED, verbose rerun ==="
+            make package/poppler/compile V=s > /tmp/poppler-verbose.log 2>&1 || true
+            tail -150 /tmp/poppler-verbose.log; exit 1; }
+          echo "=== poppler done ==="
+          make -j$(nproc) package/openprinting-cups-filters/compile > /tmp/filters.log 2>&1 || {
+            echo "=== CUPS-FILTERS FAILED, verbose rerun ==="
+            make package/openprinting-cups-filters/compile V=s > /tmp/filters-verbose.log 2>&1 || true
+            tail -200 /tmp/filters-verbose.log; exit 1; }
           echo "=== package build done ==="
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: /tmp/*.log
+          if-no-files-found: ignore
 
       - name: Collect ipk files
         run: |
           mkdir -p /tmp/artifacts
-          find openwrt/bin/packages -name '*.ipk' 2>/dev/null | while read f; do cp "$f" /tmp/artifacts/ 2>/dev/null; done
-          ls -lh /tmp/artifacts/ | head -40
+          find openwrt/bin/packages openwrt/bin/targets -name '*.ipk' 2>/dev/null | while read f; do cp "$f" /tmp/artifacts/ 2>/dev/null; done
+          ls -lh /tmp/artifacts/ | head -60
           echo "Found $(ls /tmp/artifacts/*.ipk 2>/dev/null | wc -l) packages"
+          if ls /tmp/artifacts/openprinting-cups-filters_*.ipk > /dev/null 2>&1; then
+            echo "MAIN PACKAGE OK"
+          else
+            echo "MAIN PACKAGE MISSING"; exit 1
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
