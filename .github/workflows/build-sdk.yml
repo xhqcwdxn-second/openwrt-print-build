@@ -6,7 +6,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 150
 
     steps:
       - name: Install build dependencies
@@ -21,6 +21,15 @@ jobs:
           tar xf openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
           mv openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64 openwrt
 
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/build_dir
+            openwrt/staging_dir
+          key: owrt-sdk-21.02.5-ath79-deps-v1
+
       - name: Add printing packages feed
         working-directory: openwrt
         run: |
@@ -30,35 +39,76 @@ jobs:
           ./scripts/feeds update printing
           ./scripts/feeds install -a -p printing
 
-      - name: Patch poppler for OpenWrt 21.02 (cmake 3.19 + headers)
+      - name: Patch poppler for OpenWrt 21.02 (version + checksum + headers)
         working-directory: openwrt
         run: |
           python3 - <<'PYEOF'
-          import re
+          import re, sys
+          ver = '22.02.0'
+          md5 = '5f167d859b0ec3f416dbd929892c3c4d'
           p = 'feeds/printing/poppler/Makefile'
           s = open(p).read()
-          s = re.sub(r'^PKG_VERSION:=.*$', 'PKG_VERSION:=22.02.0', s, flags=re.M)
-          s = re.sub(r'^PKG_MD5SUM:=.*\n', '', s, flags=re.M)
-          s = s.replace('# $(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler $(1)/usr/include/',
-                        '$(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler $(1)/usr/include/')
-          s = s.replace('# $(CP) -r $(PKG_BUILD_DIR)/cpp/poppler-version.h $(1)/usr/include/cpp',
-                        '$(CP) -r $(PKG_BUILD_DIR)/cpp/poppler-version.h $(1)/usr/include/cpp')
+          s = re.sub(r'^PKG_VERSION:=.*$', 'PKG_VERSION:=' + ver, s, flags=re.M)
+          s = re.sub(r'^PKG_MD5SUM:=.*$', 'PKG_MD5SUM:=' + md5, s, flags=re.M)
+          # drop slow/unneeded runtime deps: remote-URL loading (curl) and signature checks (nss)
+          s = s.replace(' +curl +libnss +nspr', '')
+          s = s.replace('-DENABLE_GPGME=OFF', '-DENABLE_GPGME=OFF \\\n\t-DENABLE_LIBCURL=OFF \\\n\t-DENABLE_NSS3=OFF')
+          # uncomment the two Build/InstallDev copy lines (real file uses '#' + TAB)
+          out = []
+          for ln in s.split('\n'):
+              if ln.lstrip().startswith('#') and ('usr/include/poppler' in ln or 'cpp/poppler-version.h' in ln):
+                  ln = re.sub(r'^\s*#\s*', '', ln)
+              out.append(ln)
+          s = '\n'.join(out)
           open(p, 'w').write(s)
-          print('=== patched poppler Makefile ===')
-          print(s)
-          import sys
           errs = []
-          if 'PKG_VERSION:=22.02.0' not in s:
-              errs.append('PKG_VERSION patch NOT applied')
-          if re.search(r'^PKG_MD5SUM:=', s, flags=re.M):
-              errs.append('PKG_MD5SUM still present')
-          if '# $(CP) -r $(PKG_INSTALL_DIR)/usr/include/poppler' in s:
-              errs.append('poppler headers still commented out')
+          if 'PKG_VERSION:=' + ver not in s:
+              errs.append('PKG_VERSION not patched')
+          if 'PKG_MD5SUM:=' + md5 not in s:
+              errs.append('PKG_MD5SUM not patched')
+          if '+libnss' in s or '+libcurl' in s:
+              errs.append('DEPENDS still contains libnss/curl')
+          if 'ENABLE_LIBCURL=OFF' not in s or 'ENABLE_NSS3=OFF' not in s:
+              errs.append('cmake curl/nss disable flags missing')
+          if re.search(r'^\s*#.*include/poppler', s, flags=re.M):
+              errs.append('poppler headers still commented')
+          if not re.search(r'^\s*\$$CP$ -r \$$PKG_INSTALL_DIR$/usr/include/poppler', s, flags=re.M):
+              errs.append('poppler headers copy line missing')
+          if not re.search(r'^\s*\$$CP$ -r \$$PKG_BUILD_DIR$/cpp/poppler-version.h', s, flags=re.M):
+              errs.append('poppler-version.h copy line missing')
+          print('--- patched key lines ---')
+          for line in s.split('\n'):
+              if line.startswith('PKG_VERSION') or line.startswith('PKG_MD5SUM') or 'include/poppler' in line or 'poppler-version.h' in line:
+                  print(repr(line))
           if errs:
-              print('!!! PATCH VERIFY FAILED: ' + '; '.join(errs))
+              print('!!! PATCH VERIFY FAILED: ' + ' | '.join(errs))
               sys.exit(1)
           print('PATCH VERIFY OK')
           PYEOF
+
+      - name: Pre-download poppler source (fail fast)
+        working-directory: openwrt
+        run: |
+          POPPLER_VER=22.02.0
+          POPPLER_MD5=5f167d859b0ec3f416dbd929892c3c4d
+          mkdir -p dl
+          F="dl/poppler-${POPPLER_VER}.tar.xz"
+          if [ -f "$F" ] && echo "${POPPLER_MD5}  $F" | md5sum -c - >/dev/null 2>&1; then
+            echo "cached tarball OK"; exit 0
+          fi
+          for URL in \
+            "https://poppler.freedesktop.org/poppler-${POPPLER_VER}.tar.xz" \
+            "https://www.freedesktop.org/software/poppler/poppler-${POPPLER_VER}.tar.xz"; do
+            echo "try $URL"
+            if wget -q --tries=3 --timeout=60 -O "$F" "$URL"; then
+              if echo "${POPPLER_MD5}  $F" | md5sum -c -; then
+                echo "DOWNLOAD VERIFY OK"; exit 0
+              fi
+            fi
+            rm -f "$F"
+          done
+          echo "!!! POPPLER SOURCE DOWNLOAD/VERIFY FAILED"
+          exit 1
 
       - name: Configure target and packages
         working-directory: openwrt
@@ -72,6 +122,13 @@ jobs:
           make defconfig
           echo "=== Selected packages ==="
           grep -E 'CONFIG_PACKAGE_(openprinting-cups-filters|qpdf|poppler|ghostscript)' .config || true
+
+      - name: Clean target packages (cache may hold partial state)
+        working-directory: openwrt
+        run: |
+          make package/feeds/printing/poppler/clean > /dev/null 2>&1 || true
+          make package/feeds/printing/openprinting-cups-filters/clean > /dev/null 2>&1 || true
+          echo "cleaned poppler + cups-filters build dirs"
 
       - name: Build packages
         working-directory: openwrt
