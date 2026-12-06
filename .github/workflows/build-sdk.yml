@@ -1,0 +1,85 @@
+name: Build mips_24kc CUPS filters via official SDK (fast)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison git wget gawk gettext \
+            unzip libssl-dev patch python3 file rsync xz-utils
+
+      - name: Download official SDK 21.02.5 (ath79/nand, prebuilt toolchain)
+        run: |
+          wget -q https://downloads.openwrt.org/releases/21.02.5/targets/ath79/nand/openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
+          tar xf openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
+          mv openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64 openwrt
+
+      - name: Add printing packages feed
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          echo "src-git printing https://github.com/jastheace/openwrt-printing-packages.git" >> feeds.conf.default
+          ./scripts/feeds update printing
+          ./scripts/feeds install -a -p printing
+
+      - name: Configure target and packages
+        working-directory: openwrt
+        run: |
+          printf '%s\n' \
+            'CONFIG_TARGET_ath79=y' \
+            'CONFIG_TARGET_ath79_nand=y' \
+            'CONFIG_PACKAGE_openprinting-cups-filters=y' \
+            'CONFIG_PACKAGE_poppler=y' \
+            'CONFIG_PACKAGE_qpdf=y' > .config
+          make defconfig
+          echo "=== Selected packages ==="
+          grep -E 'CONFIG_PACKAGE_(openprinting-cups-filters|qpdf|poppler|ghostscript)' .config || true
+
+      - name: Build packages
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) package/poppler/compile > /tmp/poppler.log 2>&1 || {
+            echo "=== POPPLER FAILED, verbose rerun ==="
+            make package/poppler/compile V=s > /tmp/poppler-verbose.log 2>&1 || true
+            tail -150 /tmp/poppler-verbose.log; exit 1; }
+          echo "=== poppler done ==="
+          make -j$(nproc) package/openprinting-cups-filters/compile > /tmp/filters.log 2>&1 || {
+            echo "=== CUPS-FILTERS FAILED, verbose rerun ==="
+            make package/openprinting-cups-filters/compile V=s > /tmp/filters-verbose.log 2>&1 || true
+            tail -200 /tmp/filters-verbose.log; exit 1; }
+          echo "=== package build done ==="
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-build-logs
+          path: /tmp/*.log
+          if-no-files-found: ignore
+
+      - name: Collect ipk files
+        run: |
+          mkdir -p /tmp/artifacts
+          find openwrt/bin/packages openwrt/bin/targets -name '*.ipk' 2>/dev/null | while read f; do cp "$f" /tmp/artifacts/ 2>/dev/null; done
+          ls -lh /tmp/artifacts/ | head -60
+          echo "Found $(ls /tmp/artifacts/*.ipk 2>/dev/null | wc -l) packages"
+          if ls /tmp/artifacts/openprinting-cups-filters_*.ipk > /dev/null 2>&1; then
+            echo "MAIN PACKAGE OK"
+          else
+            echo "MAIN PACKAGE MISSING"; exit 1
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mips24kc-cups-filters-sdk
+          path: /tmp/artifacts/*.ipk
+          retention-days: 30
