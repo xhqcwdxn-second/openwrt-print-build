@@ -146,6 +146,56 @@ jobs:
           echo "!!! POPPLER SOURCE DOWNLOAD/VERIFY FAILED"
           exit 1
 
+      - name: Generate GCC-8 compatibility patch for poppler
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          import difflib, os, re, sys, tarfile
+          ver = '22.02.0'
+          tar = 'dl/poppler-' + ver + '.tar.xz'
+          out = 'feeds/printing/poppler/patches/0001-gcc8-move-assign-noexcept.patch'
+          os.makedirs(os.path.dirname(out), exist_ok=True)
+          tf = tarfile.open(tar)
+          sel = re.compile(r'operator=\(')
+          changed = {}
+          for m in tf.getmembers():
+              if not m.isfile():
+                  continue
+              name = m.name
+              if not name.endswith(('.h', '.cc', '.cpp')):
+                  continue
+              if '/qt5/' in name or '/qt6/' in name:
+                  continue
+              text = tf.extractfile(name).read().decode('utf-8')
+              lines = text.split('\n')
+              hit = False
+              for i, l in enumerate(lines):
+                  if sel.search(l) and '&&' in l and 'noexcept' in l:
+                      new = re.sub(r'\s+noexcept\b', '', l, count=1)
+                      if new != l:
+                          lines[i] = new
+                          hit = True
+              if hit:
+                  rel = name.split('/', 1)[1]
+                  changed[rel] = (text, '\n'.join(lines))
+          if not changed:
+              print('!!! no noexcept move-assign found - source layout changed')
+              sys.exit(1)
+          chunks = []
+          for rel in sorted(changed):
+              old, new = changed[rel]
+              d = list(difflib.unified_diff(old.split('\n'), new.split('\n'),
+                                            fromfile='a/' + rel, tofile='b/' + rel,
+                                            lineterm='', n=3))
+              body = '\n'.join([x for x in d if not (x.startswith('---') or x.startswith('+++'))])
+              chunks.append('--- a/' + rel + '\n+++ b/' + rel + '\n' + body + '\n')
+          with open(out, 'w', newline='\n', encoding='utf-8') as f:
+              f.write(''.join(chunks))
+          print('GCC8 PATCH OK: %d files -> %s' % (len(changed), out))
+          for rel in sorted(changed):
+              print('   ', rel)
+          PYEOF
+
       - name: Configure target and packages
         working-directory: openwrt
         run: |
@@ -165,6 +215,39 @@ jobs:
           make package/feeds/printing/poppler/clean > /dev/null 2>&1 || true
           make package/feeds/printing/openprinting-cups-filters/clean > /dev/null 2>&1 || true
           echo "cleaned poppler + cups-filters build dirs"
+
+      - name: Prepare poppler (apply patches) and verify
+        working-directory: openwrt
+        run: |
+          make package/feeds/printing/poppler/prepare > /tmp/prepare.log 2>&1 || {
+            echo "=== PREPARE FAILED ==="
+            tail -100 /tmp/prepare.log
+            exit 1; }
+          echo "=== prepare log tail ==="
+          tail -20 /tmp/prepare.log
+          python3 - <<'PYEOF'
+          import glob, sys
+          hits = []
+          pats = ['build_dir/target-*/poppler-*/poppler/*.h',
+                  'build_dir/target-*/poppler-*/poppler/*.cc',
+                  'build_dir/target-*/poppler-*/cpp/*.h',
+                  'build_dir/target-*/poppler-*/cpp/*.cpp']
+          files = []
+          for p in pats:
+              files.extend(glob.glob(p))
+          for f in files:
+              for l in open(f, encoding='utf-8', errors='replace'):
+                  if 'operator=' in l and '&&' in l and 'noexcept' in l:
+                      hits.append((f, l.strip()))
+          print('scanned files:', len(files))
+          print('remaining noexcept move-assign lines:', len(hits))
+          for f, l in hits:
+              print('   ', f, '|', l)
+          if hits:
+              print('!!! GCC8 PATCH NOT APPLIED')
+              sys.exit(1)
+          print('GCC8 PATCH VERIFIED IN SOURCE')
+          PYEOF
 
       - name: Build packages
         working-directory: openwrt
