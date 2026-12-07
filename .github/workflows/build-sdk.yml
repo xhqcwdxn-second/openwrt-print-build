@@ -17,9 +17,31 @@ jobs:
 
       - name: Download official SDK 21.02.5 (ath79/nand, prebuilt toolchain)
         run: |
-          wget -q https://downloads.openwrt.org/releases/21.02.5/targets/ath79/nand/openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
-          tar xf openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
-          mv openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64 openwrt
+          SDK=openwrt-sdk-21.02.5-ath79-nand_gcc-8.4.0_musl.Linux-x86_64.tar.xz
+          SDK_SHA256=0eddd44ef73c3b1e8fcb28037e5666b14978b70e5213e50c4a37a1ecfad8e53a
+          rm -f "$SDK" "$SDK.part"
+          for BASE in \
+            "https://downloads.openwrt.org/releases/21.02.5/targets/ath79/nand" \
+            "https://mirror.math.princeton.edu/pub/openwrt/releases/21.02.5/targets/ath79/nand" \
+            "https://mirrors.aliyun.com/openwrt/releases/21.02.5/targets/ath79/nand"; do
+            echo "=== try $BASE"
+            if wget -q --tries=2 --timeout=90 -O "$SDK.part" "$BASE/$SDK"; then
+              if echo "$SDK_SHA256  $SDK.part" | sha256sum -c -; then
+                mv "$SDK.part" "$SDK"
+                echo "=== SDK verified from $BASE"
+                break
+              fi
+              echo "=== sha256 mismatch, discard and try next mirror"
+            fi
+            rm -f "$SDK.part"
+          done
+          if [ ! -f "$SDK" ]; then
+            echo "!!! SDK DOWNLOAD FAILED ON ALL MIRRORS"; exit 1
+          fi
+          tar xf "$SDK"
+          rm -rf openwrt
+          mv "${SDK%.tar.xz}" openwrt
+          echo "=== SDK ready: $(ls -d openwrt)"
 
       - name: Restore build cache
         uses: actions/cache@v4
