@@ -96,10 +96,13 @@ jobs:
           # drop slow/unneeded runtime deps: remote-URL loading (curl) and signature checks (nss)
           s = s.replace(' +curl +libnss +nspr', '')
           s = s.replace('-DENABLE_GPGME=OFF', '-DENABLE_GPGME=OFF \\\n\t-DENABLE_LIBCURL=OFF \\\n\t-DENABLE_NSS3=OFF')
-          # uncomment the two Build/InstallDev copy lines: keep a TAB indent (make recipe)
+          # do not build the C++ wrapper: it needs iconv which OpenWrt's stub headers mishandle,
+          # and cups-filters only uses the core C++ API
+          s = s.replace('-DENABLE_CPP=ON', '-DENABLE_CPP=OFF')
+          # uncomment the poppler include copy line: keep a TAB indent (make recipe)
           lines = s.split('\n')
           for i, ln in enumerate(lines):
-              if ln.lstrip().startswith('#') and ('usr/include/poppler' in ln or 'cpp/poppler-version.h' in ln):
+              if ln.lstrip().startswith('#') and 'usr/include/poppler' in ln:
                   lines[i] = '\t' + re.sub(r'^\s*#\s*', '', ln)
           s = '\n'.join(lines)
           open(p, 'w').write(s)
@@ -117,10 +120,10 @@ jobs:
               errs.append('DEPENDS still contains libnss/curl')
           if 'ENABLE_LIBCURL=OFF' not in s or 'ENABLE_NSS3=OFF' not in s:
               errs.append('cmake curl/nss disable flags missing')
+          if 'ENABLE_CPP=OFF' not in s:
+              errs.append('ENABLE_CPP not disabled')
           if commented('usr/include/poppler') or not tabbed('usr/include/poppler'):
               errs.append('poppler include line wrong (commented or not TAB-indented)')
-          if commented('cpp/poppler-version.h') or not tabbed('cpp/poppler-version.h'):
-              errs.append('poppler-version.h line wrong (commented or not TAB-indented)')
           inside = False
           for l in lines:
               st = l.strip()
@@ -130,12 +133,13 @@ jobs:
               if st == 'endef':
                   inside = False
                   continue
-              if inside and st and not l.startswith('\t') and ('(CP' in l or '(INSTALL' in l):
+              if inside and st and not st.startswith('#') and not l.startswith('\t') and ('(CP' in l or '(INSTALL' in l):
                   errs.append('define recipe line without TAB: ' + st[:45])
                   break
+          print('--- PATCH REV r9-no-cpp-wrapper ---')
           print('--- patched key lines ---')
           for line in lines:
-              if line.startswith('PKG_VERSION') or line.startswith('PKG_MD5SUM') or 'include/poppler' in line or 'poppler-version.h' in line:
+              if line.startswith('PKG_VERSION') or line.startswith('PKG_MD5SUM') or 'include/poppler' in line or 'ENABLE_CPP' in line:
                   print(line)
           if errs:
               print('!!! PATCH VERIFY FAILED: ' + ' | '.join(errs))
