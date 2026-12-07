@@ -9,6 +9,11 @@ jobs:
     timeout-minutes: 150
 
     steps:
+      - name: Workflow revision marker
+        run: |
+          echo "WORKFLOW_REV = r8-libjpeg-memsrc"
+          echo "If this line does not say r8, the repo copy of build.yml was NOT updated."
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -60,6 +65,22 @@ jobs:
           echo "src-git printing https://github.com/jastheace/openwrt-printing-packages.git" >> feeds.conf.default
           ./scripts/feeds update printing
           ./scripts/feeds install -a -p printing
+
+      - name: Enable jpeg_mem_src in libjpeg-turbo
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          import sys
+          p = 'feeds/packages/libs/libjpeg-turbo/Makefile'
+          s = open(p).read()
+          if '-DWITH_MEM_SRCDST=ON' not in s:
+              s = s.replace('-DWITH_MEM_SRCDST=OFF', '-DWITH_MEM_SRCDST=ON')
+              open(p, 'w').write(s)
+          if '-DWITH_MEM_SRCDST=ON' not in s:
+              print('!!! libjpeg-turbo Makefile layout changed, cannot enable MEM_SRCDST')
+              sys.exit(1)
+          print('libjpeg-turbo: WITH_MEM_SRCDST=ON')
+          PYEOF
 
       - name: Patch poppler for OpenWrt 21.02 (version + checksum + headers)
         working-directory: openwrt
@@ -214,7 +235,34 @@ jobs:
         run: |
           make package/feeds/printing/poppler/clean > /dev/null 2>&1 || true
           make package/feeds/printing/openprinting-cups-filters/clean > /dev/null 2>&1 || true
-          echo "cleaned poppler + cups-filters build dirs"
+          make package/feeds/packages/libjpeg-turbo/clean > /dev/null 2>&1 || true
+          echo "cleaned poppler + cups-filters + libjpeg-turbo build dirs"
+
+      - name: Build libjpeg-turbo and verify jpeg_mem_src
+        working-directory: openwrt
+        run: |
+          make package/feeds/packages/libjpeg-turbo/compile > /tmp/libjpeg.log 2>&1 || {
+            echo "=== LIBJPEG-TURBO BUILD FAILED ==="
+            tail -60 /tmp/libjpeg.log
+            exit 1; }
+          python3 - <<'PYEOF'
+          import glob, sys
+          incs = glob.glob('staging_dir/target-*/usr/include')
+          if not incs:
+              print('!!! staging include dir not found')
+              sys.exit(1)
+          inc = incs[0]
+          hdr = inc + '/jpeglib.h'
+          cfg = inc + '/jconfig.h'
+          h = open(hdr, encoding='utf-8', errors='replace').read()
+          c = open(cfg, encoding='utf-8', errors='replace').read()
+          print('jpeglib.h declares jpeg_mem_src:', 'jpeg_mem_src' in h)
+          print('jconfig.h defines MEM_SRCDST_SUPPORTED:', 'MEM_SRCDST_SUPPORTED' in c)
+          if 'jpeg_mem_src' not in h or 'MEM_SRCDST_SUPPORTED' not in c:
+              print('!!! libjpeg-turbo built WITHOUT mem src support')
+              sys.exit(1)
+          print('LIBJPEG MEM_SRCDST OK')
+          PYEOF
 
       - name: Prepare poppler (apply patches) and verify
         working-directory: openwrt
