@@ -234,7 +234,7 @@ jobs:
           mkdir -p dl
           rm -rf /tmp/cfbuild && mkdir -p /tmp/cfbuild
           cd /tmp/cfbuild
-          curl -fsSL --retry 3 --timeout 120 -o cf.tar.gz "https://deb.debian.org/debian/pool/main/c/cups-filters/cups-filters_1.28.17.orig.tar.gz"
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 180 -o cf.tar.gz "https://deb.debian.org/debian/pool/main/c/cups-filters/cups-filters_1.28.17.orig.tar.gz"
           echo "389aa99780c9b5ac012fc4b2d29e5cba  cf.tar.gz" | md5sum -c -
           tar xzf cf.tar.gz
           python3 - <<'PYEOF'
