@@ -11,8 +11,8 @@ jobs:
     steps:
       - name: Workflow revision marker
         run: |
-          echo "WORKFLOW_REV = r11-cupsfilters-src"
-          echo "If this line does not say r11, the repo copy of build.yml was NOT updated."
+          echo "WORKFLOW_REV = r12-config-rpath"
+          echo "If this line does not say r12, the repo copy of build.yml was NOT updated."
 
       - name: Install build dependencies
         run: |
@@ -230,6 +230,7 @@ jobs:
         working-directory: openwrt
         run: |
           set -e
+          echo "CF_PREP_REV = r12"
           TOP=$(pwd)
           mkdir -p dl
           rm -rf /tmp/cfbuild && mkdir -p /tmp/cfbuild
@@ -252,6 +253,20 @@ jobs:
           print('gettext macros disabled (this source has no NLS code)')
           PYEOF
           cd cups-filters-1.28.17
+          CRPATH=""
+          for p in /usr/share/gettext/config.rpath /usr/local/share/gettext/config.rpath; do
+            if [ -f "$p" ]; then CRPATH="$p"; break; fi
+          done
+          if [ -z "$CRPATH" ]; then
+            CRPATH=$(find /usr /usr/local -maxdepth 5 -name config.rpath 2>/dev/null | head -1)
+          fi
+          if [ -z "$CRPATH" ]; then
+            echo "!!! config.rpath not found (required by AM_ICONV)"
+            ls -l /usr/share/gettext 2>/dev/null | head -20
+            exit 1
+          fi
+          cp "$CRPATH" ./config.rpath
+          echo "config.rpath <- $CRPATH"
           autoreconf -fi > /tmp/cupsfilters-autoreconf.log 2>&1 || {
             echo "=== AUTORECONF FAILED ==="
             tail -40 /tmp/cupsfilters-autoreconf.log
