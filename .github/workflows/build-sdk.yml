@@ -11,13 +11,14 @@ jobs:
     steps:
       - name: Workflow revision marker
         run: |
-          echo "WORKFLOW_REV = r10-headers"
-          echo "If this line does not say r10, the repo copy of build.yml was NOT updated."
+          echo "WORKFLOW_REV = r11-cupsfilters-src"
+          echo "If this line does not say r11, the repo copy of build.yml was NOT updated."
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential flex bison git wget gawk gettext \
+            autoconf automake libtool pkg-config \
             unzip libssl-dev patch python3 file rsync xz-utils
 
       - name: Download official SDK 21.02.5 (ath79/nand, prebuilt toolchain)
@@ -223,6 +224,56 @@ jobs:
           print('GCC8 PATCH OK: %d files -> %s' % (len(changed), out))
           for rel in sorted(changed):
               print('   ', rel)
+          PYEOF
+
+      - name: Prepare cups-filters source (autoreconf, repack, pin md5)
+        working-directory: openwrt
+        run: |
+          set -e
+          TOP=$(pwd)
+          mkdir -p dl
+          rm -rf /tmp/cfbuild && mkdir -p /tmp/cfbuild
+          cd /tmp/cfbuild
+          curl -fsSL --retry 3 --timeout 120 -o cf.tar.gz "https://deb.debian.org/debian/pool/main/c/cups-filters/cups-filters_1.28.17.orig.tar.gz"
+          echo "389aa99780c9b5ac012fc4b2d29e5cba  cf.tar.gz" | md5sum -c -
+          tar xzf cf.tar.gz
+          python3 - <<'PYEOF'
+          import sys
+          p = 'cups-filters-1.28.17/configure.ac'
+          s = open(p).read()
+          lines = s.split('\n')
+          for i, ln in enumerate(lines):
+              if ln.startswith('AM_GNU_GETTEXT'):
+                  lines[i] = 'dnl ' + ln
+          if any(l.startswith('AM_GNU_GETTEXT') for l in lines):
+              print('!!! gettext macro still active')
+              sys.exit(1)
+          open(p, 'w').write('\n'.join(lines))
+          print('gettext macros disabled (this source has no NLS code)')
+          PYEOF
+          cd cups-filters-1.28.17
+          autoreconf -fi > /tmp/cupsfilters-autoreconf.log 2>&1 || {
+            echo "=== AUTORECONF FAILED ==="
+            tail -40 /tmp/cupsfilters-autoreconf.log
+            exit 1; }
+          test -x configure || { echo "!!! configure not generated"; exit 1; }
+          echo "autoreconf OK, configure bytes: $(wc -c < configure)"
+          cd /tmp/cfbuild
+          tar cJf "$TOP/dl/cups-filters-1.28.17.tar.xz" cups-filters-1.28.17
+          export NEWMD5=$(md5sum "$TOP/dl/cups-filters-1.28.17.tar.xz" | cut -d' ' -f1)
+          echo "cups-filters repacked md5: $NEWMD5"
+          cd "$TOP"
+          python3 - <<'PYEOF'
+          import os, re, sys
+          md5 = os.environ['NEWMD5']
+          p = 'feeds/printing/openprinting-cups-filters/Makefile'
+          s = open(p).read()
+          out = re.sub(r'^PKG_MD5SUM:=.*$', 'PKG_MD5SUM:=' + md5, s, flags=re.M)
+          if 'PKG_MD5SUM:=' + md5 not in out:
+              print('!!! PKG_MD5SUM not updated')
+              sys.exit(1)
+          open(p, 'w').write(out)
+          print('cups-filters PKG_MD5SUM ->', md5)
           PYEOF
 
       - name: Configure target and packages
