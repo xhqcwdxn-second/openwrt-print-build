@@ -11,8 +11,8 @@ jobs:
     steps:
       - name: Workflow revision marker
         run: |
-          echo "WORKFLOW_REV = r12-config-rpath"
-          echo "If this line does not say r12, the repo copy of build.yml was NOT updated."
+          echo "WORKFLOW_REV = r13-poppler-cpp"
+          echo "If this line does not say r13, the repo copy of build.yml was NOT updated."
 
       - name: Install build dependencies
         run: |
@@ -97,11 +97,9 @@ jobs:
           # drop slow/unneeded runtime deps: remote-URL loading (curl) and signature checks (nss)
           s = s.replace(' +curl +libnss +nspr', '')
           s = s.replace('-DENABLE_GPGME=OFF', '-DENABLE_GPGME=OFF \\\n\t-DENABLE_LIBCURL=OFF \\\n\t-DENABLE_NSS3=OFF')
-          # do not build the C++ wrapper: it needs iconv which OpenWrt's stub headers mishandle,
-          # and cups-filters only uses the core C++ API
-          s = s.replace('-DENABLE_CPP=ON', '-DENABLE_CPP=OFF')
+          # keep the C++ wrapper: cups-filters' pdftoraster needs poppler-cpp >= 0.19
           # poppler installs no core headers by default; cups-filters needs them
-          s = s.replace('-DENABLE_CPP=OFF', '-DENABLE_CPP=OFF \\\n\t-DENABLE_UNSTABLE_API_ABI_HEADERS=ON')
+          s = s.replace('-DFONT_CONFIGURATION=fontconfig', '-DFONT_CONFIGURATION=fontconfig \\\n\t-DENABLE_UNSTABLE_API_ABI_HEADERS=ON')
           # uncomment the poppler include copy line: keep a TAB indent (make recipe)
           lines = s.split('\n')
           for i, ln in enumerate(lines):
@@ -123,8 +121,8 @@ jobs:
               errs.append('DEPENDS still contains libnss/curl')
           if 'ENABLE_LIBCURL=OFF' not in s or 'ENABLE_NSS3=OFF' not in s:
               errs.append('cmake curl/nss disable flags missing')
-          if 'ENABLE_CPP=OFF' not in s:
-              errs.append('ENABLE_CPP not disabled')
+          if 'ENABLE_CPP=OFF' in s:
+              errs.append('ENABLE_CPP must stay ON (pdftoraster needs poppler-cpp)')
           if 'ENABLE_UNSTABLE_API_ABI_HEADERS=ON' not in s:
               errs.append('header install flag missing')
           if commented('usr/include/poppler') or not tabbed('usr/include/poppler'):
@@ -141,7 +139,7 @@ jobs:
               if inside and st and not st.startswith('#') and not l.startswith('\t') and ('(CP' in l or '(INSTALL' in l):
                   errs.append('define recipe line without TAB: ' + st[:45])
                   break
-          print('--- PATCH REV r10-headers ---')
+          print('--- PATCH REV r13-poppler-cpp ---')
           print('--- patched key lines ---')
           for line in lines:
               if line.startswith('PKG_VERSION') or line.startswith('PKG_MD5SUM') or 'include/poppler' in line or 'ENABLE_CPP' in line or 'UNSTABLE' in line:
@@ -187,16 +185,28 @@ jobs:
           os.makedirs(os.path.dirname(out), exist_ok=True)
           tf = tarfile.open(tar)
           sel = re.compile(r'operator=\(')
+          dollar = chr(36)
+          iconv_var = dollar + '{ICONV_LIBRARIES}'
           changed = {}
           for m in tf.getmembers():
               if not m.isfile():
                   continue
               name = m.name
-              if not name.endswith(('.h', '.cc', '.cpp')):
-                  continue
               if '/qt5/' in name or '/qt6/' in name:
                   continue
-              text = tf.extractfile(name).read().decode('utf-8')
+              parts = name.split('/', 1)
+              if len(parts) != 2:
+                  continue
+              rel = parts[1]
+              is_cmake = (rel == 'cpp/CMakeLists.txt')
+              if not is_cmake and not rel.endswith(('.h', '.cc', '.cpp')):
+                  continue
+              text = tf.extractfile(name).read().decode('utf-8', 'replace')
+              if is_cmake:
+                  new = text.replace('poppler ' + iconv_var, 'poppler iconv')
+                  if new != text:
+                      changed[rel] = (text, new)
+                  continue
               lines = text.split('\n')
               hit = False
               for i, l in enumerate(lines):
@@ -206,10 +216,12 @@ jobs:
                           lines[i] = new
                           hit = True
               if hit:
-                  rel = name.split('/', 1)[1]
                   changed[rel] = (text, '\n'.join(lines))
-          if not changed:
-              print('!!! no noexcept move-assign found - source layout changed')
+          if 'cpp/CMakeLists.txt' not in changed:
+              print('!!! cpp/CMakeLists.txt iconv link patch NOT applied')
+              sys.exit(1)
+          if len(changed) < 10:
+              print('!!! unexpected: only %d files changed' % len(changed))
               sys.exit(1)
           chunks = []
           for rel in sorted(changed):
@@ -230,7 +242,7 @@ jobs:
         working-directory: openwrt
         run: |
           set -e
-          echo "CF_PREP_REV = r12"
+          echo "CF_PREP_REV = r13"
           TOP=$(pwd)
           mkdir -p dl
           rm -rf /tmp/cfbuild && mkdir -p /tmp/cfbuild
@@ -287,8 +299,14 @@ jobs:
           if 'PKG_MD5SUM:=' + md5 not in out:
               print('!!! PKG_MD5SUM not updated')
               sys.exit(1)
+          # avahi is only needed by cups-browsed; OpenWrt has no avahi-glib
+          out = out.replace('--enable-avahi', '--disable-avahi')
+          if '--disable-avahi' not in out:
+              print('!!! --enable-avahi flag not found in Build/Configure')
+              sys.exit(1)
           open(p, 'w').write(out)
           print('cups-filters PKG_MD5SUM ->', md5)
+          print('cups-filters avahi disabled (cups-browsed not needed)')
           PYEOF
 
       - name: Configure target and packages
